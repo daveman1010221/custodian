@@ -1,0 +1,25 @@
+[package]
+name = "custodian"
+version = "0.1.0"
+edition = "2024"
+description = "A key custodian: makes and holds keys in locked memory, and signs with them for the callers the kernel names over a Unix socket; no key ever leaves it"
+license = "Apache-2.0"
+repository = "https://github.com/daveman1010221/custodian"
+readme = "README.md"
+
+[dependencies]
+capnp = "0.21"
+libc = "0.2"
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+x509-parser = { version = "0.18", features = ["verify"] }
+zeroize = "1.9"
+
+[build-dependencies]
+capnpc = "0.21"
+
+[dev-dependencies]
+proptest = "1.10"
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
