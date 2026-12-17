@@ -4,8 +4,9 @@
 //! 1. [`lock_memory`], first: every page now and later locked, so no key reaches swap; the custodian refuses to run
 //!    without it.
 //! 2. [`seal`], once the socket is bound: not dumpable (no core file, and no ptrace or `/proc/<pid>/mem` by any caller
-//!    without CAP_SYS_PTRACE), no core size, no new privileges, every capability given up (the bounding set emptied too,
-//!    where it runs as root).
+//!    without CAP_SYS_PTRACE), no core size, no new privileges, every capability given up but CAP_SYS_PTRACE (the
+//!    bounding set emptied of the rest too, where it runs as root): reading a capable caller's executable needs it, and
+//!    seccomp refuses all else it would allow.
 //! 3. [`confine`]: seccomp, refusing new programs, debugging, other processes' memory, executable memory, kernel
 //!    modules and BPF, any new socket or connection, and any file opened, made, removed or changed. Not Landlock: its
 //!    domain would keep the custodian from reading a caller's executable, which naming a caller by its program needs.
@@ -102,7 +103,9 @@ pub fn seal() -> io::Result<()> {
         const CAP_SETPCAP: u32 = 8;
         if held[0].effective & (1 << CAP_SETPCAP) != 0 {
             for capability in 0..=libc::c_ulong::from(63u8) {
-                if libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) == 1 {
+                if capability != libc::c_ulong::from(CAP_SYS_PTRACE)
+                    && libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) == 1
+                {
                     check(
                         libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0),
                         "a capability out of the bounding set",
@@ -110,16 +113,30 @@ pub fn seal() -> io::Result<()> {
                 }
             }
         }
-        let data = [CapData::default(); 2];
+        // CAP_SYS_PTRACE alone is kept, where it is held: reading a caller's executable is a ptrace read, which the
+        // kernel grants a process without it only over a caller holding no capability it lacks, and the kubelet, as
+        // root, holds them all. What else it would grant is refused: ptrace and other processes' memory by seccomp,
+        // and with no file opened, nothing of another's under /proc but its links; and the machine's Yama refuses any
+        // attach.
+        let ptrace = held[0].permitted & (1 << CAP_SYS_PTRACE);
+        let data = [
+            CapData {
+                effective: ptrace,
+                permitted: ptrace,
+                inheritable: 0,
+            },
+            CapData::default(),
+        ];
         check(
             libc::syscall(libc::SYS_capset, &raw const header, data.as_ptr()) as libc::c_int,
-            "no capability held",
+            "no capability held but CAP_SYS_PTRACE",
         )?;
     }
     Ok(())
 }
 
 const CAPABILITY_V3: u32 = 0x2008_0522;
+const CAP_SYS_PTRACE: u32 = 19;
 
 #[repr(C)]
 struct CapHeader {

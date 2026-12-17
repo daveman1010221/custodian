@@ -47,7 +47,11 @@ custodian certificate --slot kubelet-client                  # a signer or insta
   locks at most (`LimitMEMLOCK=` for a service, `--ulimit memlock=` for a container). It serves on four workers made
   once, with one allocator arena, so what it locks stays that size however many callers come.
 - **It is sealed:** not dumpable (no core file, and neither its memory nor its environment readable by its own user),
-  no new privileges, and every capability given up, the bounding set emptied too where it runs as root.
+  no new privileges, and every capability given up but CAP_SYS_PTRACE (the bounding set emptied of the rest too, where it
+  runs as root). Reading a caller's executable is a ptrace read, which the kernel grants without that capability only
+  over a caller holding none the custodian lacks, and a root caller holds them all; everything else it would allow
+  (ptrace, other processes' memory, their files under /proc) is refused by seccomp, and any attach by the machine's
+  `kernel.yama.ptrace_scope = 3`.
 - **It is confined:** seccomp refuses new programs, debugging, other processes' memory, executable memory, kernel
   modules, BPF, any new socket or connection, and any file opened, made, removed or changed once its socket is bound.
   (Not Landlock: a Landlock domain would keep it from reading a caller's executable, which naming a caller by its
@@ -55,8 +59,9 @@ custodian certificate --slot kubelet-client                  # a signer or insta
 - **A caller may be named by its program**, not only its UID: `{ uid = 0, program = "/nix/store/…/bin/kubelet" }`. The
   custodian reads the caller's executable from the kernel at each request, and confirms with a pidfd that it is still
   the process that connected; a caller it cannot confirm so is not admitted. On a Nix system the path names one build of
-  one program, so a slot bound to it signs for that program alone. It reads another user's executable only with a
-  capability it has given up, so a program is named for callers of its own UID (root's, run as root).
+  one program, so a slot bound to it signs for that program alone. Run as root, it reads any caller's executable (with
+  the CAP_SYS_PTRACE it keeps); run as another user, only the executables of its own user's callers that hold no
+  capability.
 
 What it cannot hold off from inside: a process with CAP_SYS_PTRACE in its user namespace may still ptrace it, unless the
 machine sets `kernel.yama.ptrace_scope = 3`; and the kernel.
