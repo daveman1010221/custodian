@@ -253,6 +253,15 @@ fn certificates_of(pem: &str) -> Result<Vec<Vec<u8>>, String> {
         }
         out.push(block.contents);
     }
+    // Every block begun is one read: blocks run together on a line read as fewer, and what is pinned or installed is
+    // the whole of what was given or nothing.
+    let begun = pem.matches("-----BEGIN ").count();
+    if begun != out.len() {
+        return Err(format!(
+            "{begun} blocks begun, {} read: each must be on lines of its own",
+            out.len()
+        ));
+    }
     Ok(out)
 }
 

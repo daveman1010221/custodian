@@ -400,3 +400,31 @@ proptest! {
         prop_assert_eq!(custody.read(SIGNER, Request::Certificate(slot)), Reply::Certificate(chain));
     }
 }
+
+/// A bundle is pinned whole or not at all: two authorities run together, with no line between them, are refused, not
+/// pinned as the first alone; on lines of their own, both are, and a certificate under the second installs.
+#[test]
+fn a_bundle_of_authorities_is_pinned_whole_or_refused() {
+    let (first, second) = (authority("kubernetes"), authority("kubelet-serving-ca"));
+    let mut custody = custody();
+    let run_together = format!("{}{}", first.pem.trim_end(), second.pem);
+    assert_eq!(
+        reason(custody.handle(INSTALLER, Request::Anchors(run_together), now())),
+        Reason::BadRequest
+    );
+    let bundle = format!("{}{}", first.pem, second.pem);
+    assert_eq!(custody.handle(INSTALLER, Request::Anchors(bundle), now()), Reply::Done);
+    let request = make(&mut custody, "kubelet-client");
+    let chain = certify(&second, &request, -60, 3600, None);
+    assert_eq!(
+        custody.handle(
+            INSTALLER,
+            Request::Install {
+                slot: "kubelet-client".into(),
+                chain
+            },
+            now()
+        ),
+        Reply::Done
+    );
+}
