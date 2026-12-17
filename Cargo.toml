@@ -32,9 +32,6 @@ rustls = ["dep:rustls"]
 name = "custodian"
 required-features = ["server"]
 
-[build-dependencies]
-prost-build = "0.14"
-
 [dev-dependencies]
 libc = "0.2"
 # The rustls test's own provider and server.

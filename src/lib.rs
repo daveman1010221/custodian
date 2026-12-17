@@ -33,8 +33,8 @@ pub mod rustls;
 pub mod server;
 pub mod tls;
 
-/// The protocol's messages, generated from `proto/custodian.proto`.
+/// The protocol's messages, generated from `proto/custodian.proto` (protoc-gen-prost) and committed, so nothing that
+/// builds this crate needs protoc; the flake's schema check holds the file to the schema.
 #[allow(clippy::all, missing_docs)]
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/custodian.v1.rs"));
-}
+#[rustfmt::skip]
+pub mod wire;

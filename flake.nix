@@ -17,8 +17,6 @@
           inherit version;
           src = pkgs.lib.cleanSource ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          # The schema's Rust is generated at build time.
-          nativeBuildInputs = [ pkgs.protobuf ];
           # Its tests with the rustls signer's too.
           checkFeatures = [ "rustls" ];
           meta = {
@@ -48,20 +46,21 @@
           inherit version;
           src = pkgs.lib.cleanSource ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = [ pkgs.protobuf ];
           buildNoDefaultFeatures = true;
           buildFeatures = [ "rustls" ];
           doCheck = false;
           installPhase = "touch $out";
         };
 
-        # The Go messages committed (go/custodianpb) are what the schema makes now.
+        # The messages committed, Rust (src/wire.rs) and Go (go/custodianpb), are what the schema makes now.
         schemaInSync = pkgs.runCommand "custodian-schema-in-sync"
-          { nativeBuildInputs = [ pkgs.protobuf pkgs.protoc-gen-go ]; } ''
+          { nativeBuildInputs = [ pkgs.protobuf pkgs.protoc-gen-go pkgs.protoc-gen-prost ]; } ''
           cp -r ${./proto} proto
-          mkdir go
+          mkdir go rust
           protoc --go_out=go --go_opt=module=github.com/daveman1010221/custodian/go proto/custodian.proto
+          protoc --prost_out=rust proto/custodian.proto
           diff -u ${./go/custodianpb/custodian.pb.go} go/custodianpb/custodian.pb.go
+          diff -u ${./src/wire.rs} rust/custodian/v1/custodian.v1.rs
           touch $out
         '';
       in
@@ -74,7 +73,7 @@
         checks.schema = schemaInSync;
         devShells.default = pkgs.mkShell {
           inputsFrom = [ custodian ];
-          packages = [ pkgs.protobuf pkgs.protoc-gen-go pkgs.go pkgs.clippy pkgs.rustfmt ];
+          packages = [ pkgs.protobuf pkgs.protoc-gen-go pkgs.protoc-gen-prost pkgs.go pkgs.clippy pkgs.rustfmt ];
         };
       });
 }
