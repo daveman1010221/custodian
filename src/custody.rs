@@ -14,7 +14,7 @@ use std::net::IpAddr;
 
 use x509_parser::prelude::*;
 
-use crate::config::{Config, Signs};
+use crate::config::{Config, Peer, Signs, admitted};
 use crate::key::Key;
 
 pub use crate::message::{Reason, Reply, Request};
@@ -54,44 +54,49 @@ impl Custody {
         &self.config
     }
 
-    /// The reply to `request` from `uid`, at `now` (Unix seconds).
-    pub fn handle(&mut self, uid: u32, request: Request, now: i64) -> Reply {
+    /// The reply to `request` from `peer` (a UID alone, or a UID and its program), at `now` (Unix seconds).
+    pub fn handle(&mut self, peer: impl Into<Peer>, request: Request, now: i64) -> Reply {
+        let peer = &peer.into();
         match request {
-            Request::Anchors(pem) => self.pin(uid, &pem),
+            Request::Anchors(pem) => self.pin(peer, &pem),
             Request::MakeRequest {
                 slot,
                 common_name,
                 organizations,
                 dns_names,
                 addresses,
-            } => self.make_request(uid, &slot, common_name, organizations, &dns_names, &addresses),
-            Request::Install { slot, chain } => self.install(uid, &slot, chain, now),
-            read => self.read(uid, read),
+            } => self.make_request(peer, &slot, common_name, organizations, &dns_names, &addresses),
+            Request::Install { slot, chain } => self.install(peer, &slot, chain, now),
+            read => self.answer(peer, read),
         }
     }
 
     /// The reply to a request that changes nothing (a certificate, a signature, a public key), which may run beside
     /// others; one that would change the custody is refused here.
-    pub fn read(&self, uid: u32, request: Request) -> Reply {
+    pub fn read(&self, peer: impl Into<Peer>, request: Request) -> Reply {
+        self.answer(&peer.into(), request)
+    }
+
+    fn answer(&self, peer: &Peer, request: Request) -> Reply {
         match request {
-            Request::Certificate(slot) => match self.may_read(uid, &slot) {
+            Request::Certificate(slot) => match self.may_read(peer, &slot) {
                 Err(reply) => reply,
                 Ok(held) => match &held.chain {
                     Some(chain) => Reply::Certificate(chain.clone()),
                     None => refused(Reason::NoCertificate, format!("`{slot}` has no certificate yet")),
                 },
             },
-            Request::PublicKey(slot) => match self.may_read(uid, &slot) {
+            Request::PublicKey(slot) => match self.may_read(peer, &slot) {
                 Err(reply) => reply,
                 Ok(held) => Reply::PublicKey(held.key.spki_der()),
             },
-            Request::Sign { slot, message } => self.sign(uid, &slot, &message),
+            Request::Sign { slot, message } => self.sign(peer, &slot, &message),
             _ => refused(Reason::BadRequest, "that request changes the custody"),
         }
     }
 
-    fn pin(&mut self, uid: u32, pem: &str) -> Reply {
-        if !self.config.installers.contains(&uid) {
+    fn pin(&mut self, peer: &Peer, pem: &str) -> Reply {
+        if !admitted(&self.config.installers, peer) {
             return refused(Reason::NotPermitted, "only an installer pins the authorities");
         }
         if !self.anchors.is_empty() {
@@ -117,7 +122,7 @@ impl Custody {
 
     fn make_request(
         &mut self,
-        uid: u32,
+        peer: &Peer,
         slot: &str,
         common_name: String,
         organizations: Vec<String>,
@@ -127,7 +132,7 @@ impl Custody {
         let Some(config) = self.config.slot(slot) else {
             return refused(Reason::NoSuchSlot, format!("no slot `{slot}`"));
         };
-        if !config.installers.contains(&uid) {
+        if !admitted(&config.installers, peer) {
             return refused(
                 Reason::NotPermitted,
                 format!("only an installer of `{slot}` makes its key"),
@@ -162,11 +167,11 @@ impl Custody {
         Reply::Request(request)
     }
 
-    fn install(&mut self, uid: u32, slot: &str, chain: String, now: i64) -> Reply {
+    fn install(&mut self, peer: &Peer, slot: &str, chain: String, now: i64) -> Reply {
         let Some(config) = self.config.slot(slot) else {
             return refused(Reason::NoSuchSlot, format!("no slot `{slot}`"));
         };
-        if !config.installers.contains(&uid) {
+        if !admitted(&config.installers, peer) {
             return refused(
                 Reason::NotPermitted,
                 format!("only an installer of `{slot}` installs its certificate"),
@@ -199,11 +204,11 @@ impl Custody {
         Reply::Done
     }
 
-    fn may_read(&self, uid: u32, slot: &str) -> Result<&Held, Reply> {
+    fn may_read(&self, peer: &Peer, slot: &str) -> Result<&Held, Reply> {
         let Some(config) = self.config.slot(slot) else {
             return Err(refused(Reason::NoSuchSlot, format!("no slot `{slot}`")));
         };
-        if !config.signers.contains(&uid) && !config.installers.contains(&uid) {
+        if !admitted(&config.signers, peer) && !admitted(&config.installers, peer) {
             return Err(refused(
                 Reason::NotPermitted,
                 format!("not a signer or installer of `{slot}`"),
@@ -214,11 +219,11 @@ impl Custody {
             .ok_or_else(|| refused(Reason::NoKey, format!("`{slot}` has no key yet")))
     }
 
-    fn sign(&self, uid: u32, slot: &str, message: &[u8]) -> Reply {
+    fn sign(&self, peer: &Peer, slot: &str, message: &[u8]) -> Reply {
         let Some(config) = self.config.slot(slot) else {
             return refused(Reason::NoSuchSlot, format!("no slot `{slot}`"));
         };
-        if !config.signers.contains(&uid) {
+        if !admitted(&config.signers, peer) {
             return refused(Reason::NotPermitted, format!("not a signer of `{slot}`"));
         }
         if config.signs == Signs::Tls13 && !crate::tls::is_certificate_verify(message) {

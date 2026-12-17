@@ -6,8 +6,9 @@
 //! 2. [`seal`], once the socket is bound: not dumpable (no core file, and no ptrace or `/proc/<pid>/mem` by any caller
 //!    without CAP_SYS_PTRACE), no core size, no new privileges, every capability given up (the bounding set emptied too,
 //!    where it runs as root).
-//! 3. [`confine`]: Landlock, granting no file at all; then seccomp, refusing new programs, debugging, other processes'
-//!    memory, executable memory, kernel modules and BPF, and any new socket or connection.
+//! 3. [`confine`]: seccomp, refusing new programs, debugging, other processes' memory, executable memory, kernel
+//!    modules and BPF, any new socket or connection, and any file opened, made, removed or changed. Not Landlock: its
+//!    domain would keep the custodian from reading a caller's executable, which naming a caller by its program needs.
 //!
 //! What it cannot hold off from inside: a process with CAP_SYS_PTRACE in its user namespace may still ptrace it, unless
 //! the machine sets `kernel.yama.ptrace_scope = 3`; and the kernel itself.
@@ -134,28 +135,20 @@ struct CapData {
     inheritable: u32,
 }
 
-/// Landlock granting no file at all, then seccomp's refusals. A kernel without Landlock is said, not fatal: seccomp and
-/// the rest still hold.
+/// Seccomp's refusals, on every thread of the process.
 pub fn confine() -> io::Result<()> {
-    use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr as _, RulesetStatus};
-    let abi = ABI::V3;
-    let status = Ruleset::default()
-        .handle_access(AccessFs::from_all(abi))
-        .and_then(|ruleset| ruleset.create())
-        .and_then(|ruleset| ruleset.restrict_self())
-        .map_err(|e| io::Error::other(format!("Landlock: {e}")))?;
-    if status.ruleset == RulesetStatus::NotEnforced {
-        eprintln!("custodian: this kernel has no Landlock; no file is opened after start all the same");
-    }
-    seccomp()
+    let program = filter()?;
+    // Every thread: the filter is installed before any is made, and every one made later inherits it.
+    seccompiler::apply_filter_all_threads(&program).map_err(|e| io::Error::other(e.to_string()))
 }
 
-fn seccomp() -> io::Result<()> {
+/// What seccomp refuses, built: a program for [`confine`] to install, or a test to install in a process of its own.
+pub fn filter() -> io::Result<seccompiler::BpfProgram> {
     use seccompiler::{
-        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
-        TargetArch,
+        SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule, TargetArch,
     };
-    let refused = [
+    let mut refused = vec![
+        // New programs, debugging, other processes' memory, kernel modules, BPF.
         libc::SYS_execve,
         libc::SYS_execveat,
         libc::SYS_ptrace,
@@ -166,13 +159,63 @@ fn seccomp() -> io::Result<()> {
         libc::SYS_init_module,
         libc::SYS_finit_module,
         libc::SYS_delete_module,
-        libc::SYS_socket,
-        libc::SYS_connect,
-        libc::SYS_open_by_handle_at,
         libc::SYS_userfaultfd,
         libc::SYS_perf_event_open,
         libc::SYS_kexec_load,
+        // No new socket or connection: it serves the one it bound.
+        libc::SYS_socket,
+        libc::SYS_connect,
+        // No file opened, made, removed, renamed, linked or changed. Landlock would say this too, but a Landlock domain
+        // also keeps its process from reading another's `/proc/<pid>/exe`, which naming a caller by its program needs;
+        // the rest of what that keeps from it (ptrace, other processes' memory) is refused above, and with no file
+        // opened, `/proc/<pid>/mem` is not read either. Reading a link (`readlink`) is not refused.
+        libc::SYS_openat,
+        libc::SYS_openat2,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_name_to_handle_at,
+        libc::SYS_mknodat,
+        libc::SYS_mkdirat,
+        libc::SYS_unlinkat,
+        libc::SYS_renameat2,
+        libc::SYS_linkat,
+        libc::SYS_symlinkat,
+        libc::SYS_fchmodat,
+        libc::SYS_fchmod,
+        libc::SYS_fchownat,
+        libc::SYS_fchown,
+        libc::SYS_truncate,
+        libc::SYS_ftruncate,
+        libc::SYS_utimensat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
     ];
+    // The older calls an architecture keeps beside the `*at` ones.
+    #[cfg(target_arch = "x86_64")]
+    refused.extend([
+        libc::SYS_open,
+        libc::SYS_creat,
+        libc::SYS_mknod,
+        libc::SYS_mkdir,
+        libc::SYS_rmdir,
+        libc::SYS_unlink,
+        libc::SYS_rename,
+        libc::SYS_renameat,
+        libc::SYS_link,
+        libc::SYS_symlink,
+        libc::SYS_chmod,
+        libc::SYS_chown,
+        libc::SYS_lchown,
+        libc::SYS_utime,
+        libc::SYS_utimes,
+    ]);
     let exec = |argument: u8| -> io::Result<SeccompRule> {
         SeccompRule::new(vec![
             SeccompCondition::new(
@@ -198,9 +241,7 @@ fn seccomp() -> io::Result<()> {
         arch,
     )
     .map_err(|e| io::Error::other(e.to_string()))?;
-    let program: BpfProgram = filter
+    filter
         .try_into()
-        .map_err(|e: seccompiler::BackendError| io::Error::other(e.to_string()))?;
-    // Every thread: the filter is installed before any is made, and every one made later inherits it.
-    seccompiler::apply_filter_all_threads(&program).map_err(|e| io::Error::other(e.to_string()))
+        .map_err(|e: seccompiler::BackendError| io::Error::other(e.to_string()))
 }

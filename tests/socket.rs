@@ -210,3 +210,57 @@ fn a_memory_lock_limit_too_small_is_refused_at_start() {
         "it bound its socket before refusing"
     );
 }
+
+/// A slot bound to a program signs for that program alone: this test's own, which the custodian reads from the kernel
+/// through its own confinement, and not for a process of the same user running anything else.
+#[test]
+fn a_slot_bound_to_a_program_signs_for_that_program_alone() {
+    let dir = short_dir();
+    let me = uid();
+    let this = std::env::current_exe().unwrap();
+    let config = format!(
+        r#"
+        socket = "SOCKET"
+        installers = [{me}]
+
+        [[slot]]
+        name = "this-program"
+        algorithm = "p384"
+        signers = [{{ uid = {me}, program = "{}" }}]
+        installers = [{me}]
+
+        [[slot]]
+        name = "another-program"
+        algorithm = "p384"
+        signers = [{{ uid = {me}, program = "/nix/store/0000-not-this/bin/not-this" }}]
+        installers = [{me}]
+        "#,
+        this.display()
+    );
+    let Some((_running, socket)) = start(dir.path(), &config) else {
+        return;
+    };
+    let (issuer, ca) = authority();
+    for slot in ["this-program", "another-program"] {
+        fill(&socket, &issuer, &ca, slot);
+    }
+    let client = Client::new(&socket);
+    let handshake = certificate_verify_input(SERVER_CONTEXT, &[5; 48]);
+    let sign = |slot: &str| {
+        client
+            .ask(&Request::Sign {
+                slot: slot.into(),
+                message: handshake.clone(),
+            })
+            .unwrap()
+    };
+    assert!(
+        matches!(sign("this-program"), Reply::Signature(_)),
+        "{:?}",
+        sign("this-program")
+    );
+    assert!(matches!(
+        sign("another-program"),
+        Reply::Refused(Reason::NotPermitted, _)
+    ));
+}

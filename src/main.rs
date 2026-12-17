@@ -7,7 +7,7 @@
 //!   custodian certificate --slot S                             the chain slot S holds, to stdout
 //!
 //! `serve` locks its memory first and will not run without it; it binds its socket, gives up what it could use against
-//! its own keys (dumping, new privileges, every capability), and confines itself (Landlock, seccomp) before it answers
+//! its own keys (dumping, new privileges, every capability), and confines itself (seccomp) before it answers
 //! anyone. The other commands are clients, answered as the kernel names the user running them.
 
 use std::io::Read as _;

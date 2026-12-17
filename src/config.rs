@@ -9,10 +9,14 @@
 //! [[slot]]
 //! name = "kubelet-client"
 //! algorithm = "p384"
-//! signers = [0]
+//! signers = [{ uid = 0, program = "/nix/store/…-kubelet/bin/kubelet" }]
 //! installers = [971]
 //! signs = "tls13"
 //! ```
+//!
+//! A caller is named by its UID, or by its UID and the program it runs: the path of its executable as the kernel has it
+//! (`/proc/<pid>/exe`). On a Nix system that path names one build of one program, so a slot bound to it signs for that
+//! program alone, not for every process of its user.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,6 +24,43 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::key::Algorithm;
+
+/// Who may do something: any process of a UID, or a process of a UID running one program.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Caller {
+    Uid(u32),
+    Program { uid: u32, program: PathBuf },
+}
+
+/// Who is asking, as the kernel says: its UID, and the program it runs where that could be read and confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub uid: u32,
+    pub program: Option<PathBuf>,
+}
+
+impl From<u32> for Peer {
+    /// A caller known by its UID alone.
+    fn from(uid: u32) -> Self {
+        Self { uid, program: None }
+    }
+}
+
+impl Caller {
+    /// Whether `peer` is this caller. A caller named by its program is never admitted on a UID alone.
+    pub fn admits(&self, peer: &Peer) -> bool {
+        match self {
+            Self::Uid(uid) => peer.uid == *uid,
+            Self::Program { uid, program } => peer.uid == *uid && peer.program.as_ref() == Some(program),
+        }
+    }
+}
+
+/// Whether any of `callers` is `peer`.
+pub fn admitted(callers: &[Caller], peer: &Peer) -> bool {
+    callers.iter().any(|caller| caller.admits(peer))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -29,8 +70,8 @@ pub struct Config {
     /// The group that reaches the socket beside its owner; with none, its owner alone does.
     #[serde(default)]
     pub socket_group: Option<u32>,
-    /// Who may pin the authorities every slot's certificate must chain to, by UID.
-    pub installers: Vec<u32>,
+    /// Who may pin the authorities every slot's certificate must chain to.
+    pub installers: Vec<Caller>,
     #[serde(rename = "slot")]
     pub slots: Vec<SlotConfig>,
 }
@@ -41,10 +82,10 @@ pub struct SlotConfig {
     /// The slot's name, as callers ask for it: lower-case letters, digits and `-`.
     pub name: String,
     pub algorithm: Algorithm,
-    /// Who may sign with the slot's key and read its certificate, by UID.
-    pub signers: Vec<u32>,
-    /// Who may make the slot's key and install its certificate, by UID.
-    pub installers: Vec<u32>,
+    /// Who may sign with the slot's key and read its certificate.
+    pub signers: Vec<Caller>,
+    /// Who may make the slot's key and install its certificate.
+    pub installers: Vec<Caller>,
     /// What the slot's key signs: only TLS 1.3 handshakes (the default), or anything a signer asks.
     #[serde(default)]
     pub signs: Signs,
@@ -112,7 +153,7 @@ mod tests {
         [[slot]]
         name = "kubelet-client"
         algorithm = "p384"
-        signers = [0]
+        signers = [{ uid = 0, program = "/nix/store/x-kubelet/bin/kubelet" }]
         installers = [971]
 
         [[slot]]
@@ -130,6 +171,18 @@ mod tests {
         let client = config.slot("kubelet-client").unwrap();
         assert_eq!((client.algorithm, client.signs), (Algorithm::P384, Signs::Tls13));
         assert_eq!(config.slot("document-signer").unwrap().signs, Signs::Anything);
+        let kubelet = Peer {
+            uid: 0,
+            program: Some("/nix/store/x-kubelet/bin/kubelet".into()),
+        };
+        assert!(admitted(&client.signers, &kubelet));
+        assert!(!admitted(&client.signers, &Peer::from(0)), "root on its UID alone");
+        let shell = Peer {
+            uid: 0,
+            program: Some("/nix/store/y-bash/bin/bash".into()),
+        };
+        assert!(!admitted(&client.signers, &shell), "root running another program");
+        assert!(admitted(&config.installers, &Peer::from(971)));
     }
 
     #[test]
@@ -150,6 +203,10 @@ mod tests {
                 "an algorithm not made here",
             ),
             (NODE.replace("socket-group", "socket-grup"), "a key not known"),
+            (
+                NODE.replace("{ uid = 0, program", "{ uid = 0, programme"),
+                "a caller's key not known",
+            ),
         ] {
             assert!(Config::parse(&wrong).is_err(), "{why} was taken");
         }

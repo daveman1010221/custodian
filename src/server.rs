@@ -41,22 +41,91 @@ pub fn bind(path: &Path, group: Option<u32>) -> std::io::Result<UnixListener> {
 
 /// The UID of the process at the other end of `stream`, as the kernel has it.
 pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
-    let mut credentials = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `credentials` and `length` are this frame's, sized for SO_PEERCRED's answer.
-    let got = unsafe {
-        libc::getsockopt(
-            std::os::fd::AsRawFd::as_raw_fd(stream),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut length,
-        )
-    };
-    if got != 0 {
-        return Err(std::io::Error::last_os_error());
+    Caller::of(stream).map(|caller| caller.uid)
+}
+
+/// `SO_PEERPIDFD` (Linux 6.5): a pidfd for the process at the other end, which the libc crate does not name yet.
+const SO_PEERPIDFD: libc::c_int = 77;
+
+/// The process at the other end of a connection, as the kernel had it when it connected: its UID, its PID, and a pidfd
+/// for it where the kernel gives one, which says whether that PID is still that process.
+pub struct Caller {
+    pub uid: u32,
+    pid: libc::pid_t,
+    pidfd: Option<std::os::fd::OwnedFd>,
+}
+
+impl Caller {
+    pub fn of(stream: &UnixStream) -> std::io::Result<Self> {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _};
+        let mut credentials = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `credentials` and `length` are this frame's, sized for SO_PEERCRED's answer.
+        let got = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut credentials).cast(),
+                &raw mut length,
+            )
+        };
+        if got != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut pidfd: libc::c_int = -1;
+        let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: as above, sized for SO_PEERPIDFD's answer; a kernel without it fails the call and leaves `pidfd`.
+        let got = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                SO_PEERPIDFD,
+                (&raw mut pidfd).cast(),
+                &raw mut length,
+            )
+        };
+        // SAFETY: a pidfd the kernel has just given this process, owned here alone.
+        let pidfd = (got == 0 && pidfd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(pidfd) });
+        Ok(Self {
+            uid: credentials.uid,
+            pid: credentials.pid,
+            pidfd,
+        })
     }
-    Ok(credentials.uid)
+
+    fn alive(&self) -> bool {
+        use std::os::fd::AsRawFd as _;
+        self.pidfd.as_ref().is_some_and(|pidfd| {
+            // SAFETY: signal 0 to a pidfd this process holds: a test of the process's life, sending nothing.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd.as_raw_fd(),
+                    0,
+                    std::ptr::null::<u8>(),
+                    0,
+                ) == 0
+            }
+        })
+    }
+
+    /// The program the caller runs now: its executable's path, read where the caller is still the process that
+    /// connected (its pidfd says it lives, after the path is read, so its PID was not given to another meanwhile). None
+    /// where that cannot be read or confirmed (no pidfd, the caller gone, or its executable not readable here, as
+    /// another user's is not to a process without capabilities): a caller named by its program is then not admitted.
+    pub fn program(&self) -> Option<std::path::PathBuf> {
+        let program = std::fs::read_link(format!("/proc/{}/exe", self.pid)).ok()?;
+        self.alive().then_some(program)
+    }
+
+    /// The caller as the rules judge it, now.
+    pub fn peer(&self) -> crate::config::Peer {
+        crate::config::Peer {
+            uid: self.uid,
+            program: self.program(),
+        }
+    }
 }
 
 fn now() -> i64 {
@@ -107,8 +176,8 @@ pub fn serve(listener: UnixListener, custody: Arc<RwLock<Custody>>) -> std::io::
 }
 
 fn connection(stream: UnixStream, custody: &RwLock<Custody>) {
-    let uid = match peer_uid(&stream) {
-        Ok(uid) => uid,
+    let caller = match Caller::of(&stream) {
+        Ok(caller) => caller,
         Err(e) => {
             eprintln!("custodian: a caller the kernel cannot name: {e}");
             return;
@@ -135,17 +204,17 @@ fn connection(stream: UnixStream, custody: &RwLock<Custody>) {
         };
         let reply = if request.changes() {
             match custody.write() {
-                Ok(mut custody) => custody.handle(uid, request, now()),
+                Ok(mut custody) => custody.handle(caller.peer(), request, now()),
                 Err(_) => return,
             }
         } else {
             match custody.read() {
-                Ok(custody) => custody.read(uid, request),
+                Ok(custody) => custody.read(caller.peer(), request),
                 Err(_) => return,
             }
         };
         if let Reply::Refused(reason, detail) = &reply {
-            eprintln!("custodian: refused uid {uid}: {reason:?}: {detail}");
+            eprintln!("custodian: refused uid {}: {reason:?}: {detail}", caller.uid);
         }
         if protocol::write_reply(&mut writer, &reply).is_err() || writer.flush().is_err() {
             return;

@@ -11,7 +11,6 @@ readme = "README.md"
 prost = "0.14"
 # The custodian itself (the `server` feature).
 clap = { version = "4.5", features = ["derive"], optional = true }
-landlock = { version = "0.4", optional = true }
 libc = { version = "0.2", optional = true }
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"], optional = true }
 ring = { version = "0.17", optional = true }
@@ -25,7 +24,7 @@ rustls = { version = "0.23", default-features = false, features = ["std"], optio
 
 [features]
 default = ["server"]
-server = ["dep:clap", "dep:landlock", "dep:libc", "dep:rcgen", "dep:ring", "dep:seccompiler", "dep:serde", "dep:toml", "dep:x509-parser", "dep:zeroize"]
+server = ["dep:clap", "dep:libc", "dep:rcgen", "dep:ring", "dep:seccompiler", "dep:serde", "dep:toml", "dep:x509-parser", "dep:zeroize"]
 rustls = ["dep:rustls"]
 
 [[bin]]

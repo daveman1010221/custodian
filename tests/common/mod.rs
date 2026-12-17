@@ -126,7 +126,9 @@ pub fn run(socket: &std::path::Path, args: &[&str], stdin: &str) -> std::process
 /// The slot `slot` of the custodian at `socket` filled, as a join fills it: the authorities pinned, its key and request
 /// made, and the certificate `issuer` signs installed. The certificate, PEM.
 pub fn fill(socket: &std::path::Path, issuer: &rcgen::Issuer<'static, rcgen::KeyPair>, ca: &str, slot: &str) -> String {
-    assert!(run(socket, &["anchors"], ca).status.success());
+    // Pinned once: a second slot filled finds them pinned already.
+    let pinned = run(socket, &["anchors"], ca);
+    assert!(pinned.status.success() || String::from_utf8_lossy(&pinned.stderr).contains("AnchorsPinned"));
     let made = run(
         socket,
         &["request", "--slot", slot, "--common-name", "system:kube-nftpolicy"],

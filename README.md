@@ -48,8 +48,15 @@ custodian certificate --slot kubelet-client                  # a signer or insta
   once, with one allocator arena, so what it locks stays that size however many callers come.
 - **It is sealed:** not dumpable (no core file, and neither its memory nor its environment readable by its own user),
   no new privileges, and every capability given up, the bounding set emptied too where it runs as root.
-- **It is confined:** Landlock grants it no file at all once its socket is bound, and seccomp refuses new programs,
-  debugging, other processes' memory, executable memory, kernel modules, BPF, and any new socket or connection.
+- **It is confined:** seccomp refuses new programs, debugging, other processes' memory, executable memory, kernel
+  modules, BPF, any new socket or connection, and any file opened, made, removed or changed once its socket is bound.
+  (Not Landlock: a Landlock domain would keep it from reading a caller's executable, which naming a caller by its
+  program needs.)
+- **A caller may be named by its program**, not only its UID: `{ uid = 0, program = "/nix/store/…/bin/kubelet" }`. The
+  custodian reads the caller's executable from the kernel at each request, and confirms with a pidfd that it is still
+  the process that connected; a caller it cannot confirm so is not admitted. On a Nix system the path names one build of
+  one program, so a slot bound to it signs for that program alone. It reads another user's executable only with a
+  capability it has given up, so a program is named for callers of its own UID (root's, run as root).
 
 What it cannot hold off from inside: a process with CAP_SYS_PTRACE in its user namespace may still ptrace it, unless the
 machine sets `kernel.yama.ptrace_scope = 3`; and the kernel.
