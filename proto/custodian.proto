@@ -1,0 +1,91 @@
+// The custodian's protocol: one Request, one Reply, each a protobuf message preceded by its length as a varint (the
+// standard length-delimited form: prost's encode_length_delimited, Go's protodelim), over a Unix socket. A connection
+// carries requests one after another, each answered before the next is read. Who asks is the kernel's to say (the
+// socket's peer credentials), never the message's.
+//
+// Fields, oneof members and reasons are appended, never renumbered or removed: a client built against an older schema
+// keeps working.
+syntax = "proto3";
+
+package custodian.v1;
+
+option go_package = "github.com/daveman1010221/custodian/go/custodianpb";
+
+message Request {
+  oneof request {
+    // The authorities a slot's certificate must chain to, PEM, one or more: pinned once, before any certificate is
+    // installed. An installer's.
+    string anchors = 1;
+    // A new key in a slot, and a certificate request for it naming this subject. Whatever the slot held goes. An
+    // installer's.
+    MakeRequest make_request = 2;
+    // The certificate for a slot's key, PEM, the leaf first: checked against the key, the subject the request named,
+    // the time, and the anchors. An installer's.
+    Install install = 3;
+    // The certificate chain a slot holds, PEM. A signer's or an installer's.
+    string certificate = 4;
+    // A signature by a slot's key over a message, whole: the custodian hashes it as the key's algorithm does. A
+    // signer's.
+    Sign sign = 5;
+    // The slot's public key, as a SubjectPublicKeyInfo (DER). A signer's or an installer's.
+    string public_key = 6;
+  }
+}
+
+message MakeRequest {
+  string slot = 1;
+  string common_name = 2;
+  // At most one: a subject holds one organization here.
+  repeated string organizations = 3;
+  repeated string dns_names = 4;
+  // IPv4 or IPv6 addresses, as text.
+  repeated string addresses = 5;
+}
+
+message Install {
+  string slot = 1;
+  string chain = 2;
+}
+
+message Sign {
+  string slot = 1;
+  bytes message = 2;
+}
+
+message Reply {
+  oneof reply {
+    Done done = 1;
+    string request = 2;
+    string certificate = 3;
+    bytes signature = 4;
+    bytes public_key = 5;
+    Refusal refused = 6;
+  }
+}
+
+message Done {}
+
+message Refusal {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // The caller may not ask this of this slot.
+    NOT_PERMITTED = 1;
+    NO_SUCH_SLOT = 2;
+    // The slot has no key yet: make a request first.
+    NO_KEY = 3;
+    // The slot's key has no certificate yet.
+    NO_CERTIFICATE = 4;
+    // The certificate is not for the slot's key, its subject, now, or the anchors.
+    BAD_CERTIFICATE = 5;
+    BAD_REQUEST = 6;
+    // The slot signs only a TLS 1.3 CertificateVerify input, and this is not one.
+    NOT_TLS13 = 7;
+    // No authority is pinned yet.
+    NO_ANCHORS = 8;
+    // The authorities are pinned already.
+    ANCHORS_PINNED = 9;
+  }
+  Reason reason = 1;
+  // Why, in words, for a log; never a secret.
+  string detail = 2;
+}

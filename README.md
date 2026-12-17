@@ -56,7 +56,16 @@ machine sets `kernel.yama.ptrace_scope = 3`; and the kernel.
 
 ## Protocol
 
-The protocol is Cap'n Proto (`schema/custodian.capnp`): one request, one reply, each a message in the standard stream
-framing, over the socket. The schema is the one definition; each client is generated from it.
+Protobuf (`proto/custodian.proto`): one request, one reply, each a message preceded by its length as a varint (the
+standard length-delimited form), over the socket, under a limit of 1 MiB. The schema is the one definition: the Rust is
+generated at build time (prost), and the Go is generated into `go/custodianpb` and committed, with a check that it still
+matches the schema.
+
+## Go
+
+`github.com/daveman1010221/custodian/go` is a client: a slot's certificate, and a `crypto.Signer` (a
+`crypto.MessageSigner`, as Go's TLS uses) whose key the custodian holds, signing only TLS 1.3 handshakes. A key
+reference, `custodian:<slot>`, stands where a key file would, so a program that loads keys from files can be pointed at
+the custodian instead. It depends only on `google.golang.org/protobuf`, at the version Kubernetes vendors.
 
 Licensed under the Apache License, Version 2.0.

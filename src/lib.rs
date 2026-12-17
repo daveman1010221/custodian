@@ -7,7 +7,7 @@
 //! - [`config`]: the slots, and who may do what.
 //! - [`key`]: the keys, made and wiped here.
 //! - [`custody`]: what is asked of the slots, and the rules that answer it; no I/O.
-//! - [`protocol`]: the requests and replies as Cap'n Proto messages (`schema/custodian.capnp`).
+//! - [`protocol`]: the requests and replies as protobuf messages (`proto/custodian.proto`).
 //! - [`server`] and [`client`]: the socket, each end.
 //! - [`harden`]: the custodian's hold on its own process.
 
@@ -20,7 +20,8 @@ pub mod protocol;
 pub mod server;
 pub mod tls;
 
-#[allow(clippy::all, unused, missing_docs)]
-pub mod custodian_capnp {
-    include!(concat!(env!("OUT_DIR"), "/custodian_capnp.rs"));
+/// The protocol's messages, generated from `proto/custodian.proto`.
+#[allow(clippy::all, missing_docs)]
+pub mod wire {
+    include!(concat!(env!("OUT_DIR"), "/custodian.v1.rs"));
 }

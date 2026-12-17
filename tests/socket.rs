@@ -228,8 +228,8 @@ fn bytes_that_are_no_request_are_answered_and_the_connection_closed() {
         return;
     };
     let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    // A segment table claiming far more than the custodian holds.
-    stream.write_all(&[0, 0, 0, 0, 0xff, 0xff, 0xff, 0x7f]).unwrap();
+    // A length far past what the custodian holds (a varint of 2^35), with nothing behind it.
+    stream.write_all(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01]).unwrap();
     let reply = custodian::protocol::read_reply(&mut stream).unwrap();
     assert!(matches!(reply, Reply::Refused(Reason::BadRequest, _)), "{reply:?}");
     // And the custodian still serves.

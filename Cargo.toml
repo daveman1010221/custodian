@@ -8,11 +8,11 @@ repository = "https://github.com/daveman1010221/custodian"
 readme = "README.md"
 
 [dependencies]
-capnp = "0.21"
 clap = { version = "4.5", features = ["derive"] }
 landlock = "0.4"
 seccompiler = "0.5"
 libc = "0.2"
+prost = "0.14"
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
@@ -21,7 +21,7 @@ x509-parser = { version = "0.18", features = ["verify"] }
 zeroize = "1.9"
 
 [build-dependencies]
-capnpc = "0.21"
+prost-build = "0.14"
 
 [dev-dependencies]
 proptest = "1.10"

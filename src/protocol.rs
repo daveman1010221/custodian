@@ -1,168 +1,186 @@
-//! The requests and replies on the wire: Cap'n Proto messages (`schema/custodian.capnp`) in the standard stream
-//! framing. A message is read under limits, so a caller cannot make the custodian hold more than [`MAX_WORDS`].
+//! The requests and replies on the wire: protobuf messages (`proto/custodian.proto`), each preceded by its length as a
+//! varint, the standard length-delimited form. A length is read before anything is held, and one over [`MAX_BYTES`] is
+//! refused, so a caller cannot make the custodian hold more than that for a message.
 
 use std::io::{Read, Write};
 
-use capnp::message::{Builder, ReaderOptions};
-use capnp::serialize;
+use prost::Message as _;
 
-use crate::custodian_capnp::{refusal, reply, request};
 use crate::custody::{Reason, Reply, Request};
+use crate::wire;
 
-/// The most a message may be, in eight-byte words: 1 MiB, far more than a chain of certificates.
-pub const MAX_WORDS: usize = 1 << 17;
+/// The most a message may be: 1 MiB, far more than a chain of certificates.
+pub const MAX_BYTES: usize = 1 << 20;
 
-fn options() -> ReaderOptions {
-    let mut options = ReaderOptions::new();
-    options.traversal_limit_in_words(Some(MAX_WORDS)).nesting_limit(8);
-    options
+/// Why a message was not read.
+#[derive(Debug)]
+pub enum Error {
+    Io(std::io::Error),
+    /// Its length is over [`MAX_BYTES`], or not a varint.
+    Length(String),
+    /// Its bytes are not the message, or not one this side knows.
+    Malformed(String),
 }
 
-fn text(reader: capnp::text::Reader<'_>) -> capnp::Result<String> {
-    Ok(reader.to_str()?.to_string())
-}
-
-fn texts(reader: capnp::text_list::Reader<'_>) -> capnp::Result<Vec<String>> {
-    reader.iter().map(|t| text(t?)).collect()
-}
-
-/// Reads one request; `Ok(None)` when the caller has closed the connection between requests.
-pub fn read_request(from: &mut impl Read) -> capnp::Result<Option<Request>> {
-    let Some(message) = serialize::try_read_message(from, options())? else {
-        return Ok(None);
-    };
-    let root: request::Reader<'_> = message.get_root()?;
-    Ok(Some(match root.which()? {
-        request::Anchors(pem) => Request::Anchors(text(pem?)?),
-        request::MakeRequest(made) => {
-            let made = made?;
-            Request::MakeRequest {
-                slot: text(made.get_slot()?)?,
-                common_name: text(made.get_common_name()?)?,
-                organizations: texts(made.get_organizations()?)?,
-                dns_names: texts(made.get_dns_names()?)?,
-                addresses: texts(made.get_addresses()?)?,
-            }
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Length(why) | Self::Malformed(why) => f.write_str(why),
         }
-        request::Install(install) => {
-            let install = install?;
-            Request::Install {
-                slot: text(install.get_slot()?)?,
-                chain: text(install.get_chain()?)?,
-            }
-        }
-        request::Certificate(slot) => Request::Certificate(text(slot?)?),
-        request::Sign(sign) => {
-            let sign = sign?;
-            Request::Sign {
-                slot: text(sign.get_slot()?)?,
-                message: sign.get_message()?.to_vec(),
-            }
-        }
-        request::PublicKey(slot) => Request::PublicKey(text(slot?)?),
-    }))
-}
-
-fn set_texts(mut list: capnp::text_list::Builder<'_>, values: &[String]) {
-    for (i, value) in values.iter().enumerate() {
-        list.set(i as u32, value.as_str());
     }
 }
 
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// The next message's bytes; `None` when the connection ends before its first byte.
+fn read_delimited(from: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
+    let mut length: u64 = 0;
+    for i in 0..10 {
+        let mut byte = [0u8];
+        match from.read(&mut byte)? {
+            0 if i == 0 => return Ok(None),
+            0 => return Err(Error::Io(std::io::ErrorKind::UnexpectedEof.into())),
+            _ => {}
+        }
+        length |= u64::from(byte[0] & 0x7f) << (7 * i);
+        if byte[0] & 0x80 == 0 {
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            if length > MAX_BYTES {
+                return Err(Error::Length(format!(
+                    "a message of {length} bytes, more than {MAX_BYTES}"
+                )));
+            }
+            let mut message = vec![0u8; length];
+            from.read_exact(&mut message)?;
+            return Ok(Some(message));
+        }
+    }
+    Err(Error::Length("a length that is no varint".to_string()))
+}
+
+fn write_delimited(to: &mut impl Write, message: &impl prost::Message) -> Result<(), Error> {
+    to.write_all(&message.encode_length_delimited_to_vec())?;
+    Ok(())
+}
+
+fn malformed(what: &str) -> Error {
+    Error::Malformed(format!("{what} names nothing this custodian knows"))
+}
+
+/// Reads one request; `Ok(None)` when the caller has closed the connection between requests.
+pub fn read_request(from: &mut impl Read) -> Result<Option<Request>, Error> {
+    let Some(bytes) = read_delimited(from)? else {
+        return Ok(None);
+    };
+    let message = wire::Request::decode(bytes.as_slice()).map_err(|e| Error::Malformed(e.to_string()))?;
+    use wire::request::Request as R;
+    Ok(Some(match message.request.ok_or_else(|| malformed("the request"))? {
+        R::Anchors(pem) => Request::Anchors(pem),
+        R::MakeRequest(made) => Request::MakeRequest {
+            slot: made.slot,
+            common_name: made.common_name,
+            organizations: made.organizations,
+            dns_names: made.dns_names,
+            addresses: made.addresses,
+        },
+        R::Install(install) => Request::Install {
+            slot: install.slot,
+            chain: install.chain,
+        },
+        R::Certificate(slot) => Request::Certificate(slot),
+        R::Sign(sign) => Request::Sign {
+            slot: sign.slot,
+            message: sign.message,
+        },
+        R::PublicKey(slot) => Request::PublicKey(slot),
+    }))
+}
+
 /// Writes one request.
-pub fn write_request(to: &mut impl Write, request: &Request) -> capnp::Result<()> {
-    let mut message = Builder::new_default();
-    let mut root = message.init_root::<request::Builder<'_>>();
-    match request {
-        Request::Anchors(pem) => root.set_anchors(pem.as_str()),
+pub fn write_request(to: &mut impl Write, request: &Request) -> Result<(), Error> {
+    use wire::request::Request as R;
+    let request = match request.clone() {
+        Request::Anchors(pem) => R::Anchors(pem),
         Request::MakeRequest {
             slot,
             common_name,
             organizations,
             dns_names,
             addresses,
-        } => {
-            let mut made = root.init_make_request();
-            made.set_slot(slot.as_str());
-            made.set_common_name(common_name.as_str());
-            set_texts(
-                made.reborrow().init_organizations(organizations.len() as u32),
-                organizations,
-            );
-            set_texts(made.reborrow().init_dns_names(dns_names.len() as u32), dns_names);
-            set_texts(made.reborrow().init_addresses(addresses.len() as u32), addresses);
-        }
-        Request::Install { slot, chain } => {
-            let mut install = root.init_install();
-            install.set_slot(slot.as_str());
-            install.set_chain(chain.as_str());
-        }
-        Request::Certificate(slot) => root.set_certificate(slot.as_str()),
-        Request::Sign { slot, message } => {
-            let mut sign = root.init_sign();
-            sign.set_slot(slot.as_str());
-            sign.set_message(message);
-        }
-        Request::PublicKey(slot) => root.set_public_key(slot.as_str()),
-    }
-    serialize::write_message(to, &message)
+        } => R::MakeRequest(wire::MakeRequest {
+            slot,
+            common_name,
+            organizations,
+            dns_names,
+            addresses,
+        }),
+        Request::Install { slot, chain } => R::Install(wire::Install { slot, chain }),
+        Request::Certificate(slot) => R::Certificate(slot),
+        Request::Sign { slot, message } => R::Sign(wire::Sign { slot, message }),
+        Request::PublicKey(slot) => R::PublicKey(slot),
+    };
+    write_delimited(to, &wire::Request { request: Some(request) })
 }
 
-const REASONS: [(Reason, refusal::Reason); 9] = [
-    (Reason::NotPermitted, refusal::Reason::NotPermitted),
-    (Reason::NoSuchSlot, refusal::Reason::NoSuchSlot),
-    (Reason::NoKey, refusal::Reason::NoKey),
-    (Reason::NoCertificate, refusal::Reason::NoCertificate),
-    (Reason::BadCertificate, refusal::Reason::BadCertificate),
-    (Reason::BadRequest, refusal::Reason::BadRequest),
-    (Reason::NotTls13, refusal::Reason::NotTls13),
-    (Reason::NoAnchors, refusal::Reason::NoAnchors),
-    (Reason::AnchorsPinned, refusal::Reason::AnchorsPinned),
+const REASONS: [(Reason, wire::refusal::Reason); 9] = [
+    (Reason::NotPermitted, wire::refusal::Reason::NotPermitted),
+    (Reason::NoSuchSlot, wire::refusal::Reason::NoSuchSlot),
+    (Reason::NoKey, wire::refusal::Reason::NoKey),
+    (Reason::NoCertificate, wire::refusal::Reason::NoCertificate),
+    (Reason::BadCertificate, wire::refusal::Reason::BadCertificate),
+    (Reason::BadRequest, wire::refusal::Reason::BadRequest),
+    (Reason::NotTls13, wire::refusal::Reason::NotTls13),
+    (Reason::NoAnchors, wire::refusal::Reason::NoAnchors),
+    (Reason::AnchorsPinned, wire::refusal::Reason::AnchorsPinned),
 ];
 
 /// Writes one reply.
-pub fn write_reply(to: &mut impl Write, reply: &Reply) -> capnp::Result<()> {
-    let mut message = Builder::new_default();
-    let mut root = message.init_root::<reply::Builder<'_>>();
-    match reply {
-        Reply::Done => root.set_done(()),
-        Reply::Request(pem) => root.set_request(pem.as_str()),
-        Reply::Certificate(pem) => root.set_certificate(pem.as_str()),
-        Reply::Signature(signature) => root.set_signature(signature),
-        Reply::PublicKey(spki) => root.set_public_key(spki),
+pub fn write_reply(to: &mut impl Write, reply: &Reply) -> Result<(), Error> {
+    use wire::reply::Reply as R;
+    let reply = match reply.clone() {
+        Reply::Done => R::Done(wire::Done {}),
+        Reply::Request(pem) => R::Request(pem),
+        Reply::Certificate(pem) => R::Certificate(pem),
+        Reply::Signature(signature) => R::Signature(signature),
+        Reply::PublicKey(spki) => R::PublicKey(spki),
         Reply::Refused(reason, detail) => {
-            let mut refused = root.init_refused();
             let wire = REASONS
                 .iter()
-                .find(|(r, _)| r == reason)
+                .find(|(r, _)| *r == reason)
                 .map(|(_, w)| *w)
-                .unwrap_or(refusal::Reason::BadRequest);
-            refused.set_reason(wire);
-            refused.set_detail(detail.as_str());
+                .unwrap_or(wire::refusal::Reason::BadRequest);
+            R::Refused(wire::Refusal {
+                reason: wire as i32,
+                detail,
+            })
         }
-    }
-    serialize::write_message(to, &message)
+    };
+    write_delimited(to, &wire::Reply { reply: Some(reply) })
 }
 
 /// Reads one reply.
-pub fn read_reply(from: &mut impl Read) -> capnp::Result<Reply> {
-    let message = serialize::read_message(from, options())?;
-    let root: reply::Reader<'_> = message.get_root()?;
-    Ok(match root.which()? {
-        reply::Done(()) => Reply::Done,
-        reply::Request(pem) => Reply::Request(text(pem?)?),
-        reply::Certificate(pem) => Reply::Certificate(text(pem?)?),
-        reply::Signature(signature) => Reply::Signature(signature?.to_vec()),
-        reply::PublicKey(spki) => Reply::PublicKey(spki?.to_vec()),
-        reply::Refused(refused) => {
-            let refused = refused?;
-            let wire = refused.get_reason()?;
+pub fn read_reply(from: &mut impl Read) -> Result<Reply, Error> {
+    let bytes = read_delimited(from)?.ok_or(Error::Io(std::io::ErrorKind::UnexpectedEof.into()))?;
+    let message = wire::Reply::decode(bytes.as_slice()).map_err(|e| Error::Malformed(e.to_string()))?;
+    use wire::reply::Reply as R;
+    Ok(match message.reply.ok_or_else(|| malformed("the reply"))? {
+        R::Done(_) => Reply::Done,
+        R::Request(pem) => Reply::Request(pem),
+        R::Certificate(pem) => Reply::Certificate(pem),
+        R::Signature(signature) => Reply::Signature(signature),
+        R::PublicKey(spki) => Reply::PublicKey(spki),
+        R::Refused(refused) => {
             let reason = REASONS
                 .iter()
-                .find(|(_, w)| *w == wire)
+                .find(|(_, w)| *w as i32 == refused.reason)
                 .map(|(r, _)| *r)
-                .unwrap_or(Reason::BadRequest);
-            Reply::Refused(reason, text(refused.get_detail()?)?)
+                .ok_or_else(|| malformed("the refusal's reason"))?;
+            Reply::Refused(reason, refused.detail)
         }
     })
 }
@@ -240,10 +258,30 @@ mod tests {
 
     #[test]
     fn a_message_larger_than_the_limit_is_refused_before_it_is_held() {
-        // A segment table that claims one segment of twice the limit, and nothing behind it.
-        let mut bytes = vec![0u8; 8];
-        bytes[4..8].copy_from_slice(&((MAX_WORDS as u32) * 2).to_le_bytes());
-        assert!(read_request(&mut bytes.as_slice()).is_err());
+        // A length of twice the limit, and nothing behind it.
+        let mut bytes = Vec::new();
+        prost::encoding::encode_varint((MAX_BYTES * 2) as u64, &mut bytes);
+        assert!(matches!(read_request(&mut bytes.as_slice()), Err(Error::Length(_))));
+    }
+
+    #[test]
+    fn an_empty_request_or_an_unknown_reason_is_malformed() {
+        let mut bytes = Vec::new();
+        write_delimited(&mut bytes, &wire::Request { request: None }).unwrap();
+        assert!(matches!(read_request(&mut bytes.as_slice()), Err(Error::Malformed(_))));
+        let mut bytes = Vec::new();
+        let refused = wire::Refusal {
+            reason: 99,
+            detail: String::new(),
+        };
+        write_delimited(
+            &mut bytes,
+            &wire::Reply {
+                reply: Some(wire::reply::Reply::Refused(refused)),
+            },
+        )
+        .unwrap();
+        assert!(matches!(read_reply(&mut bytes.as_slice()), Err(Error::Malformed(_))));
     }
 
     #[test]
