@@ -8,15 +8,28 @@
 //! - [`key`]: the keys, made and wiped here.
 //! - [`custody`]: what is asked of the slots, and the rules that answer it; no I/O.
 //! - [`protocol`]: the requests and replies as protobuf messages (`proto/custodian.proto`).
+//! - [`message`]: what is asked and answered, as Rust has it.
 //! - [`server`] and [`client`]: the socket, each end.
+//! - [`rustls`] (the `rustls` feature): a slot's key and certificate as a rustls client presents them.
+//!
+//! The custodian itself is the `server` feature, on by default; `default-features = false` is a client alone, with
+//! nothing but protobuf beneath it.
 //! - [`harden`]: the custodian's hold on its own process.
 
 pub mod client;
+#[cfg(feature = "server")]
 pub mod config;
+#[cfg(feature = "server")]
 pub mod custody;
+#[cfg(feature = "server")]
 pub mod harden;
+#[cfg(feature = "server")]
 pub mod key;
+pub mod message;
 pub mod protocol;
+#[cfg(feature = "rustls")]
+pub mod rustls;
+#[cfg(feature = "server")]
 pub mod server;
 pub mod tls;
 

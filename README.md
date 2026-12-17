@@ -61,6 +61,19 @@ standard length-delimited form), over the socket, under a limit of 1 MiB. The sc
 generated at build time (prost), and the Go is generated into `go/custodianpb` and committed, with a check that it still
 matches the schema.
 
+## Rust
+
+The crate is the custodian (its `server` feature, on by default) and a client. A program that only asks the custodian
+takes the client alone, with nothing but protobuf beneath it:
+
+```toml
+custodian = { git = "https://github.com/daveman1010221/custodian", default-features = false, features = ["rustls"] }
+```
+
+`custodian::client::Client` asks it; with the `rustls` feature, `custodian::rustls::ClientCertificate` is a rustls
+client certificate resolver whose certificate and key are a slot's, asked of the custodian at each handshake, and
+`custodian::rustls::slot_of` reads a key reference (`custodian:<slot>`) where a key would be.
+
 ## Go
 
 `github.com/daveman1010221/custodian/go` is a client: a slot's certificate, and a `crypto.Signer` (a

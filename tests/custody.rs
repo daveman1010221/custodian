@@ -1,3 +1,4 @@
+#![cfg(feature = "server")]
 //! The custody's rules, end to end without a socket: a test authority signs what the slots request, as a cluster's PKI
 //! would, and each rule is shown holding.
 

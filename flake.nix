@@ -19,6 +19,8 @@
           cargoLock.lockFile = ./Cargo.lock;
           # The schema's Rust is generated at build time.
           nativeBuildInputs = [ pkgs.protobuf ];
+          # Its tests with the rustls signer's too.
+          checkFeatures = [ "rustls" ];
           meta = {
             description = "A key custodian: keys in locked memory, signing for the callers the kernel names";
             homepage = "https://github.com/daveman1010221/custodian";
@@ -39,6 +41,20 @@
           checkFlags = [ "-v" ];
         };
 
+        # The client alone (no `server`), with the rustls signer: what kube-nftpolicy and others take, built without
+        # anything of the custodian's own.
+        rustClient = pkgs.rustPlatform.buildRustPackage {
+          pname = "custodian-client";
+          inherit version;
+          src = pkgs.lib.cleanSource ./.;
+          cargoLock.lockFile = ./Cargo.lock;
+          nativeBuildInputs = [ pkgs.protobuf ];
+          buildNoDefaultFeatures = true;
+          buildFeatures = [ "rustls" ];
+          doCheck = false;
+          installPhase = "touch $out";
+        };
+
         # The Go messages committed (go/custodianpb) are what the schema makes now.
         schemaInSync = pkgs.runCommand "custodian-schema-in-sync"
           { nativeBuildInputs = [ pkgs.protobuf pkgs.protoc-gen-go ]; } ''
@@ -54,6 +70,7 @@
         packages.custodian = custodian;
         checks.default = custodian;
         checks.go = goClient;
+        checks.client = rustClient;
         checks.schema = schemaInSync;
         devShells.default = pkgs.mkShell {
           inputsFrom = [ custodian ];

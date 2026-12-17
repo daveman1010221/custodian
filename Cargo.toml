@@ -8,22 +8,39 @@ repository = "https://github.com/daveman1010221/custodian"
 readme = "README.md"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-landlock = "0.4"
-seccompiler = "0.5"
-libc = "0.2"
 prost = "0.14"
-rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
-ring = "0.17"
-serde = { version = "1", features = ["derive"] }
-toml = "0.9"
-x509-parser = { version = "0.18", features = ["verify"] }
-zeroize = "1.9"
+# The custodian itself (the `server` feature).
+clap = { version = "4.5", features = ["derive"], optional = true }
+landlock = { version = "0.4", optional = true }
+libc = { version = "0.2", optional = true }
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"], optional = true }
+ring = { version = "0.17", optional = true }
+seccompiler = { version = "0.5", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+toml = { version = "0.9", optional = true }
+x509-parser = { version = "0.18", features = ["verify"], optional = true }
+zeroize = { version = "1.9", optional = true }
+# A slot's key for a rustls client (the `rustls` feature).
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+
+[features]
+default = ["server"]
+server = ["dep:clap", "dep:landlock", "dep:libc", "dep:rcgen", "dep:ring", "dep:seccompiler", "dep:serde", "dep:toml", "dep:x509-parser", "dep:zeroize"]
+rustls = ["dep:rustls"]
+
+[[bin]]
+name = "custodian"
+required-features = ["server"]
 
 [build-dependencies]
 prost-build = "0.14"
 
 [dev-dependencies]
+libc = "0.2"
+# The rustls test's own provider and server.
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 proptest = "1.10"
+ring = "0.17"
+x509-parser = "0.18"
 tempfile = "3"
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }

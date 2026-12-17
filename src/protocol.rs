@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 
 use prost::Message as _;
 
-use crate::custody::{Reason, Reply, Request};
+use crate::message::{Reason, Reply, Request};
 use crate::wire;
 
 /// The most a message may be: 1 MiB, far more than a chain of certificates.
