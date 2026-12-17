@@ -8,11 +8,16 @@
 //! - [`key`]: the keys, made and wiped here.
 //! - [`custody`]: what is asked of the slots, and the rules that answer it; no I/O.
 //! - [`protocol`]: the requests and replies as Cap'n Proto messages (`schema/custodian.capnp`).
+//! - [`server`] and [`client`]: the socket, each end.
+//! - [`harden`]: the custodian's hold on its own process.
 
+pub mod client;
 pub mod config;
 pub mod custody;
+pub mod harden;
 pub mod key;
 pub mod protocol;
+pub mod server;
 pub mod tls;
 
 #[allow(clippy::all, unused, missing_docs)]

@@ -42,10 +42,7 @@ pub enum Request {
 impl Request {
     /// Whether answering it changes the custody (and so must not run beside another that does).
     pub fn changes(&self) -> bool {
-        matches!(
-            self,
-            Self::Anchors(_) | Self::MakeRequest { .. } | Self::Install { .. }
-        )
+        matches!(self, Self::Anchors(_) | Self::MakeRequest { .. } | Self::Install { .. })
     }
 }
 
@@ -118,14 +115,7 @@ impl Custody {
                 organizations,
                 dns_names,
                 addresses,
-            } => self.make_request(
-                uid,
-                &slot,
-                common_name,
-                organizations,
-                &dns_names,
-                &addresses,
-            ),
+            } => self.make_request(uid, &slot, common_name, organizations, &dns_names, &addresses),
             Request::Install { slot, chain } => self.install(uid, &slot, chain, now),
             read => self.read(uid, read),
         }
@@ -139,10 +129,7 @@ impl Custody {
                 Err(reply) => reply,
                 Ok(held) => match &held.chain {
                     Some(chain) => Reply::Certificate(chain.clone()),
-                    None => refused(
-                        Reason::NoCertificate,
-                        format!("`{slot}` has no certificate yet"),
-                    ),
+                    None => refused(Reason::NoCertificate, format!("`{slot}` has no certificate yet")),
                 },
             },
             Request::PublicKey(slot) => match self.may_read(uid, &slot) {
@@ -156,10 +143,7 @@ impl Custody {
 
     fn pin(&mut self, uid: u32, pem: &str) -> Reply {
         if !self.config.installers.contains(&uid) {
-            return refused(
-                Reason::NotPermitted,
-                "only an installer pins the authorities",
-            );
+            return refused(Reason::NotPermitted, "only an installer pins the authorities");
         }
         if !self.anchors.is_empty() {
             return refused(Reason::AnchorsPinned, "the authorities are pinned already");
@@ -174,10 +158,7 @@ impl Custody {
                 Ok((_, ca)) if matches!(ca.basic_constraints(), Ok(Some(bc)) if bc.value.ca) => {}
                 Ok(_) => return refused(Reason::BadRequest, "an authority that is not a CA"),
                 Err(e) => {
-                    return refused(
-                        Reason::BadRequest,
-                        format!("an authority does not parse: {e}"),
-                    );
+                    return refused(Reason::BadRequest, format!("an authority does not parse: {e}"));
                 }
             }
         }
@@ -205,10 +186,7 @@ impl Custody {
         }
         let addresses = match addresses
             .iter()
-            .map(|a| {
-                a.parse::<IpAddr>()
-                    .map_err(|_| format!("`{a}` is no address"))
-            })
+            .map(|a| a.parse::<IpAddr>().map_err(|_| format!("`{a}` is no address")))
             .collect::<Result<Vec<_>, _>>()
         {
             Ok(addresses) => addresses,
@@ -295,20 +273,14 @@ impl Custody {
             return refused(Reason::NotPermitted, format!("not a signer of `{slot}`"));
         }
         if config.signs == Signs::Tls13 && !crate::tls::is_certificate_verify(message) {
-            return refused(
-                Reason::NotTls13,
-                format!("`{slot}` signs only TLS 1.3 handshakes"),
-            );
+            return refused(Reason::NotTls13, format!("`{slot}` signs only TLS 1.3 handshakes"));
         }
         let Some(held) = self.held.get(slot) else {
             return refused(Reason::NoKey, format!("`{slot}` has no key yet"));
         };
         // A key signs only once its certificate is installed: until then nothing could check what it signs.
         if held.chain.is_none() {
-            return refused(
-                Reason::NoCertificate,
-                format!("`{slot}` has no certificate yet"),
-            );
+            return refused(Reason::NoCertificate, format!("`{slot}` has no certificate yet"));
         }
         match held.key.sign(message) {
             Ok(signature) => Reply::Signature(signature),
@@ -345,21 +317,13 @@ fn judge(
         return Err("it is not for this slot's key".to_string());
     }
     let subject = leaf.subject();
-    let commons: Vec<&str> = subject
-        .iter_common_name()
-        .filter_map(|c| c.as_str().ok())
-        .collect();
-    let mut groups: Vec<&str> = subject
-        .iter_organization()
-        .filter_map(|o| o.as_str().ok())
-        .collect();
+    let commons: Vec<&str> = subject.iter_common_name().filter_map(|c| c.as_str().ok()).collect();
+    let mut groups: Vec<&str> = subject.iter_organization().filter_map(|o| o.as_str().ok()).collect();
     let mut wanted: Vec<&str> = organizations.iter().map(String::as_str).collect();
     groups.sort_unstable();
     wanted.sort_unstable();
     if commons != [common_name] || groups != wanted {
-        return Err(format!(
-            "its subject is not `{common_name}` of {organizations:?}"
-        ));
+        return Err(format!("its subject is not `{common_name}` of {organizations:?}"));
     }
     let at = ASN1Time::from_timestamp(now).map_err(|e| e.to_string())?;
     if !leaf.validity().is_valid_at(at) {
@@ -369,9 +333,8 @@ fn judge(
         return Err("it is a CA certificate".to_string());
     }
     let signed = anchors.iter().any(|anchor| {
-        X509Certificate::from_der(anchor).is_ok_and(|(_, ca)| {
-            leaf.issuer() == ca.subject() && leaf.verify_signature(Some(ca.public_key())).is_ok()
-        })
+        X509Certificate::from_der(anchor)
+            .is_ok_and(|(_, ca)| leaf.issuer() == ca.subject() && leaf.verify_signature(Some(ca.public_key())).is_ok())
     });
     if !signed {
         return Err("it was not signed by a pinned authority".to_string());

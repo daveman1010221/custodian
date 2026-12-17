@@ -14,9 +14,7 @@ pub const MAX_WORDS: usize = 1 << 17;
 
 fn options() -> ReaderOptions {
     let mut options = ReaderOptions::new();
-    options
-        .traversal_limit_in_words(Some(MAX_WORDS))
-        .nesting_limit(8);
+    options.traversal_limit_in_words(Some(MAX_WORDS)).nesting_limit(8);
     options
 }
 
@@ -88,18 +86,11 @@ pub fn write_request(to: &mut impl Write, request: &Request) -> capnp::Result<()
             made.set_slot(slot.as_str());
             made.set_common_name(common_name.as_str());
             set_texts(
-                made.reborrow()
-                    .init_organizations(organizations.len() as u32),
+                made.reborrow().init_organizations(organizations.len() as u32),
                 organizations,
             );
-            set_texts(
-                made.reborrow().init_dns_names(dns_names.len() as u32),
-                dns_names,
-            );
-            set_texts(
-                made.reborrow().init_addresses(addresses.len() as u32),
-                addresses,
-            );
+            set_texts(made.reborrow().init_dns_names(dns_names.len() as u32), dns_names);
+            set_texts(made.reborrow().init_addresses(addresses.len() as u32), addresses);
         }
         Request::Install { slot, chain } => {
             let mut install = root.init_install();
@@ -195,17 +186,15 @@ mod tests {
                 proptest::collection::vec(a_string(), 0..3),
                 proptest::collection::vec(a_string(), 0..3)
             )
-                .prop_map(
-                    |(slot, common_name, organizations, dns_names, addresses)| {
-                        Request::MakeRequest {
-                            slot,
-                            common_name,
-                            organizations,
-                            dns_names,
-                            addresses,
-                        }
+                .prop_map(|(slot, common_name, organizations, dns_names, addresses)| {
+                    Request::MakeRequest {
+                        slot,
+                        common_name,
+                        organizations,
+                        dns_names,
+                        addresses,
                     }
-                ),
+                }),
             (a_string(), a_string()).prop_map(|(slot, chain)| Request::Install { slot, chain }),
             a_string().prop_map(Request::Certificate),
             (a_string(), proptest::collection::vec(any::<u8>(), 0..200))

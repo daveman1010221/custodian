@@ -9,6 +9,9 @@ readme = "README.md"
 
 [dependencies]
 capnp = "0.21"
+clap = { version = "4.5", features = ["derive"] }
+landlock = "0.4"
+seccompiler = "0.5"
 libc = "0.2"
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 ring = "0.17"
@@ -22,4 +25,5 @@ capnpc = "0.21"
 
 [dev-dependencies]
 proptest = "1.10"
+tempfile = "3"
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }

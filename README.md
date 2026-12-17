@@ -30,6 +30,32 @@ What it does, and the rules it holds to:
 - **A key signs only once its certificate is installed**, and only for a slot's signers. A slot limited to handshakes
   signs only a TLS 1.3 CertificateVerify input, so nothing it signs can pass as anything else.
 
+## Running it
+
+```sh
+custodian serve --config custodian.toml                      # as root, or the user its slots are for
+custodian anchors < authorities.pem                          # an installer: pin the authorities, once
+custodian request --slot kubelet-client --common-name system:node:w-1 --organization system:nodes > csr.pem
+custodian install --slot kubelet-client < certificate.pem    # the leaf first
+custodian certificate --slot kubelet-client                  # a signer or installer: the chain it holds
+```
+
+`serve` holds its own process before it answers anyone:
+
+- **Its memory is locked**, every page now and later, so no key reaches swap; it will not run without that. It raises
+  its memory-lock limit as far as it may, and refuses to start, naming both numbers, if that cannot cover the 8 MiB it
+  locks at most (`LimitMEMLOCK=` for a service, `--ulimit memlock=` for a container). It serves on four workers made
+  once, with one allocator arena, so what it locks stays that size however many callers come.
+- **It is sealed:** not dumpable (no core file, and neither its memory nor its environment readable by its own user),
+  no new privileges, and every capability given up, the bounding set emptied too where it runs as root.
+- **It is confined:** Landlock grants it no file at all once its socket is bound, and seccomp refuses new programs,
+  debugging, other processes' memory, executable memory, kernel modules, BPF, and any new socket or connection.
+
+What it cannot hold off from inside: a process with CAP_SYS_PTRACE in its user namespace may still ptrace it, unless the
+machine sets `kernel.yama.ptrace_scope = 3`; and the kernel.
+
+## Protocol
+
 The protocol is Cap'n Proto (`schema/custodian.capnp`): one request, one reply, each a message in the standard stream
 framing, over the socket. The schema is the one definition; each client is generated from it.
 

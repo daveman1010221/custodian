@@ -43,9 +43,7 @@ struct Authority {
 
 fn authority(name: &str) -> Authority {
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, name);
+    params.distinguished_name.push(rcgen::DnType::CommonName, name);
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
     let pem = params.self_signed(&key).unwrap().pem();
@@ -64,9 +62,7 @@ fn certify(ca: &Authority, request: &str, from: i64, to: i64, subject: Option<&s
     csr.params.not_after = epoch + std::time::Duration::from_secs((now() + to) as u64);
     if let Some(subject) = subject {
         csr.params.distinguished_name = rcgen::DistinguishedName::new();
-        csr.params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, subject);
+        csr.params.distinguished_name.push(rcgen::DnType::CommonName, subject);
     }
     csr.signed_by(&ca.issuer).unwrap().pem()
 }
@@ -123,8 +119,7 @@ fn a_slot_filled_by_its_installer_signs_for_its_signer() {
         custody.read(SIGNER, Request::Certificate("kubelet-client".into())),
         Reply::Certificate(certificate)
     );
-    let Reply::PublicKey(spki) = custody.read(SIGNER, Request::PublicKey("kubelet-client".into()))
-    else {
+    let Reply::PublicKey(spki) = custody.read(SIGNER, Request::PublicKey("kubelet-client".into())) else {
         panic!("a public key");
     };
     let Reply::Signature(signature) = custody.read(
@@ -137,10 +132,7 @@ fn a_slot_filled_by_its_installer_signs_for_its_signer() {
         panic!("a signature");
     };
     let (_, spki) =
-        <x509_parser::x509::SubjectPublicKeyInfo as x509_parser::prelude::FromDer<_>>::from_der(
-            &spki,
-        )
-        .unwrap();
+        <x509_parser::x509::SubjectPublicKeyInfo as x509_parser::prelude::FromDer<_>>::from_der(&spki).unwrap();
     let point = spki.subject_public_key.data.to_vec();
     assert!(
         UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, point)
@@ -166,10 +158,7 @@ fn each_role_does_only_its_own() {
             dns_names: vec![],
             addresses: vec![],
         };
-        assert_eq!(
-            reason(custody.handle(who, made, now())),
-            Reason::NotPermitted
-        );
+        assert_eq!(reason(custody.handle(who, made, now())), Reason::NotPermitted);
     }
     custody.handle(INSTALLER, Request::Anchors(ca.pem.clone()), now());
     let request = make(&mut custody, "kubelet-client");
@@ -179,10 +168,7 @@ fn each_role_does_only_its_own() {
             slot: "kubelet-client".into(),
             chain: chain.clone(),
         };
-        assert_eq!(
-            reason(custody.handle(who, install, now())),
-            Reason::NotPermitted
-        );
+        assert_eq!(reason(custody.handle(who, install, now())), Reason::NotPermitted);
     }
     custody.handle(
         INSTALLER,
@@ -248,10 +234,7 @@ fn a_certificate_is_installed_only_for_its_key_subject_time_and_authority() {
     let request = make(&mut custody, "kubelet-client");
     let other_request = make(&mut custody_with_anchor(&ca), "kubelet-client");
     for (chain, why) in [
-        (
-            certify(&ca, &other_request, -60, 3600, None),
-            "another key's",
-        ),
+        (certify(&ca, &other_request, -60, 3600, None), "another key's"),
         (
             certify(&ca, &request, -60, 3600, Some("system:node:w-2")),
             "another subject",
@@ -296,10 +279,7 @@ fn nothing_is_installed_before_the_authorities_are_pinned() {
         slot: "kubelet-client".into(),
         chain: String::new(),
     };
-    assert_eq!(
-        reason(custody.handle(INSTALLER, install, now())),
-        Reason::NoAnchors
-    );
+    assert_eq!(reason(custody.handle(INSTALLER, install, now())), Reason::NoAnchors);
 }
 
 #[test]
@@ -342,10 +322,7 @@ fn a_key_signs_only_once_certified_and_a_handshake_slot_only_handshakes() {
         slot: "documents".into(),
         message: b"a record".to_vec(),
     };
-    assert!(matches!(
-        custody.read(SIGNER, anything),
-        Reply::Signature(_)
-    ));
+    assert!(matches!(custody.read(SIGNER, anything), Reply::Signature(_)));
 }
 
 #[test]
@@ -392,10 +369,7 @@ fn an_unknown_slot_is_named_so() {
         dns_names: vec![],
         addresses: vec![],
     };
-    assert_eq!(
-        reason(custody.handle(INSTALLER, made, now())),
-        Reason::NoSuchSlot
-    );
+    assert_eq!(reason(custody.handle(INSTALLER, made, now())), Reason::NoSuchSlot);
 }
 
 proptest! {

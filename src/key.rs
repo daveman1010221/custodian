@@ -5,8 +5,7 @@ use std::mem::MaybeUninit;
 
 use ring::rand::SystemRandom;
 use ring::signature::{
-    ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair,
-    EcdsaSigningAlgorithm, KeyPair as _,
+    ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, EcdsaSigningAlgorithm, KeyPair as _,
 };
 use serde::Deserialize;
 use zeroize::Zeroize as _;
@@ -69,20 +68,16 @@ impl Key {
         let random = SystemRandom::new();
         // The PKCS#8 is the secret too, and ring does not wipe it either.
         let mut document = MaybeUninit::new(
-            EcdsaKeyPair::generate_pkcs8(algorithm.signing(), &random)
-                .map_err(|_| "cannot make a key".to_string())?,
+            EcdsaKeyPair::generate_pkcs8(algorithm.signing(), &random).map_err(|_| "cannot make a key".to_string())?,
         );
         // SAFETY: initialised on the line above; read only before it is wiped below.
         let pkcs8 = unsafe { document.assume_init_ref() }.as_ref();
-        let pair = EcdsaKeyPair::from_pkcs8(algorithm.signing(), pkcs8, &random)
-            .map(|pair| Box::new(MaybeUninit::new(pair)));
+        let pair =
+            EcdsaKeyPair::from_pkcs8(algorithm.signing(), pkcs8, &random).map(|pair| Box::new(MaybeUninit::new(pair)));
         document.zeroize();
         let pair = pair.map_err(|e| format!("cannot read the key made: {e}"))?;
         // SAFETY: initialised on the line above.
-        let public_point = unsafe { pair.assume_init_ref() }
-            .public_key()
-            .as_ref()
-            .to_vec();
+        let public_point = unsafe { pair.assume_init_ref() }.public_key().as_ref().to_vec();
         Ok(Self {
             algorithm,
             pair,
@@ -125,8 +120,7 @@ impl Key {
         if organizations.len() > 1 {
             return Err("a request names one organization at most".to_string());
         }
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
         let mut subject = rcgen::DistinguishedName::new();
         subject.push(rcgen::DnType::CommonName, common_name);
         for organization in organizations {
@@ -140,11 +134,7 @@ impl Key {
                     .map(rcgen::SanType::DnsName)
                     .map_err(|e| e.to_string())
             })
-            .chain(
-                addresses
-                    .iter()
-                    .map(|ip| Ok(rcgen::SanType::IpAddress(*ip))),
-            )
+            .chain(addresses.iter().map(|ip| Ok(rcgen::SanType::IpAddress(*ip))))
             .collect::<Result<Vec<_>, _>>()?;
         params
             .serialize_request(self)
@@ -183,12 +173,7 @@ mod tests {
         ] {
             let key = Key::generate(algorithm).unwrap();
             let request = key
-                .request(
-                    "system:node:w-1",
-                    &["system:nodes".into()],
-                    &["w-1".into()],
-                    &[],
-                )
+                .request("system:node:w-1", &["system:nodes".into()], &["w-1".into()], &[])
                 .unwrap();
             let parsed = rcgen::CertificateSigningRequestParams::from_pem(&request).unwrap();
             assert_eq!(parsed.public_key.der_bytes(), key.public_point.as_slice());
@@ -204,10 +189,7 @@ mod tests {
     #[test]
     fn a_request_names_one_organization_at_most() {
         let key = Key::generate(Algorithm::P384).unwrap();
-        assert!(
-            key.request("x", &["a".into(), "b".into()], &[], &[])
-                .is_err()
-        );
+        assert!(key.request("x", &["a".into(), "b".into()], &[], &[]).is_err());
     }
 
     #[test]

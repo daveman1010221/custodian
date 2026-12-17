@@ -89,10 +89,7 @@ impl Config {
                 return Err(format!("the slot `{}` is configured twice", slot.name));
             }
             if slot.signers.is_empty() || slot.installers.is_empty() {
-                return Err(format!(
-                    "the slot `{}` needs signers and installers",
-                    slot.name
-                ));
+                return Err(format!("the slot `{}` needs signers and installers", slot.name));
             }
         }
         Ok(config)
@@ -131,31 +128,19 @@ mod tests {
         let config = Config::parse(NODE).unwrap();
         assert_eq!(config.socket_group, Some(971));
         let client = config.slot("kubelet-client").unwrap();
-        assert_eq!(
-            (client.algorithm, client.signs),
-            (Algorithm::P384, Signs::Tls13)
-        );
-        assert_eq!(
-            config.slot("document-signer").unwrap().signs,
-            Signs::Anything
-        );
+        assert_eq!((client.algorithm, client.signs), (Algorithm::P384, Signs::Tls13));
+        assert_eq!(config.slot("document-signer").unwrap().signs, Signs::Anything);
     }
 
     #[test]
     fn a_configuration_that_is_not_plain_is_refused() {
         for (wrong, why) in [
-            (
-                NODE.replace("\"kubelet-client\"", "\"Kubelet\""),
-                "a name not plain",
-            ),
+            (NODE.replace("\"kubelet-client\"", "\"Kubelet\""), "a name not plain"),
             (
                 NODE.replace("\"document-signer\"", "\"kubelet-client\""),
                 "a name twice",
             ),
-            (
-                NODE.replace("signers = [1002]", "signers = []"),
-                "no signer",
-            ),
+            (NODE.replace("signers = [1002]", "signers = []"), "no signer"),
             (
                 NODE.replacen("installers = [971]", "installers = []", 1),
                 "nobody to pin",
@@ -164,10 +149,7 @@ mod tests {
                 NODE.replace("algorithm = \"p256\"", "algorithm = \"rsa\""),
                 "an algorithm not made here",
             ),
-            (
-                NODE.replace("socket-group", "socket-grup"),
-                "a key not known",
-            ),
+            (NODE.replace("socket-group", "socket-grup"), "a key not known"),
         ] {
             assert!(Config::parse(&wrong).is_err(), "{why} was taken");
         }
